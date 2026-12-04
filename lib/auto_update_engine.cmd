@@ -6,8 +6,10 @@ REM This is the main update engine loaded by the bootstrap
 REM Handles version checking, downloading, and self-replacement
 REM ============================================================================
 
-REM Entry point - called from bootstrap
-goto :eof
+REM Entry point - called from bootstrap as: call "engine.cmd" :_auto_update_main
+REM Dispatch: first argument is the label to run (labels are not shared across files)
+if "%~1"=="" goto :eof
+goto %~1
 
 REM ============================================================================
 REM Main Auto-Update Logic
