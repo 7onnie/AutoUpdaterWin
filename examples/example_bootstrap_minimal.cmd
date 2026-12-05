@@ -67,12 +67,12 @@ REM ============================================================================
     REM Check if cache is valid (using PowerShell for date math)
     if exist "%CACHE_FILE%" (
         powershell -NoProfile -ExecutionPolicy Bypass -Command "$cache='%CACHE_FILE%'; if (Test-Path $cache) { $age = (New-TimeSpan -Start (Get-Item $cache).LastWriteTime -End (Get-Date)).TotalMinutes; if ($age -lt %CACHE_LIFETIME_MIN%) { exit 0 } }; exit 1" >nul 2>&1
-        if %ERRORLEVEL% equ 0 (
+        if not errorlevel 1 (
             REM Cache is valid, use it
             call "%CACHE_FILE%"
             if not errorlevel 1 (
                 call :_auto_update_main
-                exit /b %ERRORLEVEL%
+                exit /b
             )
         )
     )
@@ -94,7 +94,7 @@ REM ============================================================================
         call "%CACHE_FILE%"
         if not errorlevel 1 (
             call :_auto_update_main
-            exit /b %ERRORLEVEL%
+            exit /b
         )
     ) else (
         echo [AutoUpdate] WARNING: Failed to download update engine

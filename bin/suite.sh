@@ -58,5 +58,43 @@ if [ -n "$disp" ] && head -n "$((disp - 1))" "$ENGINE" | grep -qE '^[[:space:]]*
     fail "Engine kehrt vor dem Dispatch per 'goto :eof' zurueck"
 fi
 
+# --- 3. Issues #3/#4: statische Batch-Fallen in allen .cmd/.bat ---
+#  (a) %ERRORLEVEL% innerhalb eines Klammerblocks wird beim Parsen des ganzen
+#      Blocks expandiert (also VOR dem Befehl) -> `if errorlevel` / `exit /b` nutzen.
+#  (b) `for /f ... in (datei)` ohne usebackq + Quotes scheitert bei Leerzeichen im Pfad.
+#      (Kommando-Eingaben in '...' sind keine Datei und werden nicht geprueft.)
+SCAN='
+function report(msg) { printf "FAIL: %s:%d: %s\n   %s\n", FILENAME, FNR, msg, raw; bad = 1 }
+FNR == 1 { depth = 0 }
+{
+    raw = $0; sub(/\r$/, "", raw)
+    t = raw; sub(/^[ \t]+/, "", t)
+    lt = tolower(t)
+    if (lt ~ /^(rem|::)([ \t]|$)/) next
+    if (depth > 0 && lt ~ /%errorlevel%/) report("%ERRORLEVEL% innerhalb eines Klammerblocks (Tiefe " depth ")")
+    if (match(lt, /^for[ \t]+\/f[ \t]/)) {
+        p = index(lt, " in (")
+        if (p > 0) {
+            arg = substr(t, p + 5); sub(/^[ \t]+/, "", arg)
+            opts = substr(lt, 1, p)
+            if (substr(arg, 1, 1) != "\047" && (opts !~ /usebackq/ || substr(arg, 1, 1) != "\"")) \
+                report("for /f liest Datei ohne usebackq bzw. ohne Quotes")
+        }
+    }
+    s = raw; gsub(/\^[()]/, "", s); gsub(/"[^"]*"/, "", s)
+    o = gsub(/\(/, "(", s); c = gsub(/\)/, ")", s)
+    depth += o - c; if (depth < 0) depth = 0
+}
+END { exit bad }'
+SCANNED=$(find "$ROOT" -path "$ROOT/.git" -prune -o \( -name '*.cmd' -o -name '*.bat' \) -type f -print | sort)
+[ -n "$SCANNED" ] || fail "keine .cmd/.bat-Dateien gefunden"
+# shellcheck disable=SC2086
+if out=$(awk "$SCAN" $SCANNED 2>&1); then
+    ok "kein %ERRORLEVEL% in Klammerbloecken, kein for /f ohne usebackq"
+else
+    printf '%s\n' "$out" | sed "s#$ROOT/##"
+    fail "statische Batch-Pruefung (#3/#4) hat Treffer"
+fi
+
 if [ "$FAIL" -eq 0 ]; then echo "SUITE GRUEN"; exit 0; fi
 echo "SUITE ROT"; exit 1

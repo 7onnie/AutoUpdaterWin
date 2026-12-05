@@ -31,17 +31,17 @@ REM ============================================================================
     REM Default to github_release mode
     if "%UPDATE_MODE%"=="github_release" (
         call :_update_github_release
-        exit /b %ERRORLEVEL%
+        exit /b
     )
 
     if "%UPDATE_MODE%"=="direct_url" (
         call :_update_direct_url
-        exit /b %ERRORLEVEL%
+        exit /b
     )
 
     if "%UPDATE_MODE%"=="archive" (
         call :_update_archive
-        exit /b %ERRORLEVEL%
+        exit /b
     )
 
     echo [AutoUpdate] ERROR: Unknown UPDATE_MODE: %UPDATE_MODE%
@@ -99,7 +99,7 @@ REM ============================================================================
     )
 
     REM Read release info into variables
-    for /f "tokens=1,* delims==" %%a in (%RELEASE_INFO%) do (
+    for /f "usebackq tokens=1,* delims==" %%a in ("%RELEASE_INFO%") do (
         if "%%a"=="VERSION" set LATEST_VERSION=%%b
         if "%%a"=="TAG" set LATEST_TAG=%%b
         if "%%a"=="URL" set ASSET_URL=%%b
@@ -132,7 +132,7 @@ REM ============================================================================
     if %VERSION_COMPARE% equ 255 (
         echo [AutoUpdate] Update available: %SCRIPT_VERSION% -^> %LATEST_VERSION%
         call :_download_and_replace "%ASSET_URL%" "%ASSET_NAME%"
-        exit /b %ERRORLEVEL%
+        exit /b
     )
 
     REM If we're on a newer version than latest release
@@ -146,7 +146,7 @@ REM ============================================================================
     if not "%SCRIPT_VERSION%"=="%LATEST_VERSION%" (
         echo [AutoUpdate] Update available: %SCRIPT_VERSION% -^> %LATEST_VERSION%
         call :_download_and_replace "%ASSET_URL%" "%ASSET_NAME%"
-        exit /b %ERRORLEVEL%
+        exit /b
     )
 
     exit /b 0
@@ -190,6 +190,10 @@ REM ============================================================================
     REM Create backup
     set BACKUP_FILE=%CURRENT_SCRIPT%.bak
     copy /Y "%CURRENT_SCRIPT%" "%BACKUP_FILE%" >nul 2>&1
+    if errorlevel 1 (
+        echo [AutoUpdate] ERROR: Could not create backup, update aborted
+        exit /b 1
+    )
     echo [AutoUpdate] Backup created: %BACKUP_FILE%
 
     REM Download new version to temp file
@@ -204,6 +208,13 @@ REM ============================================================================
         )
     )
 
+    REM errorlevel here is that of the last download command (curl, or its PowerShell fallback)
+    if errorlevel 1 (
+        del "%TEMP_DOWNLOAD%" >nul 2>&1
+        echo [AutoUpdate] ERROR: Download failed
+        exit /b 1
+    )
+
     if not exist "%TEMP_DOWNLOAD%" (
         echo [AutoUpdate] ERROR: Download failed
         exit /b 1
@@ -215,9 +226,19 @@ REM ============================================================================
     set TEMP_WITH_TOKEN=%TEMP%\auto_update_with_token_%RANDOM%.cmd
 
     powershell -NoProfile -ExecutionPolicy Bypass -Command ". '%HELPERS_FILE%'; $newContent = Get-Content '%TEMP_DOWNLOAD%' -Raw; $preserved = Preserve-GitHubToken -OldScriptPath '%CURRENT_SCRIPT%' -NewContent $newContent; Set-Content -Path '%TEMP_WITH_TOKEN%' -Value $preserved -NoNewline" >nul 2>&1
+    if errorlevel 1 (
+        del "%TEMP_WITH_TOKEN%" >nul 2>&1
+        del "%TEMP_DOWNLOAD%" >nul 2>&1
+        echo [AutoUpdate] ERROR: Could not prepare update, current script left untouched
+        exit /b 1
+    )
 
     if exist "%TEMP_WITH_TOKEN%" (
         move /Y "%TEMP_WITH_TOKEN%" "%TEMP_DOWNLOAD%" >nul 2>&1
+        if errorlevel 1 (
+            echo [AutoUpdate] ERROR: Could not stage update, current script left untouched
+            exit /b 1
+        )
     )
 
     REM Self-replace using indirection (Windows file locking workaround)

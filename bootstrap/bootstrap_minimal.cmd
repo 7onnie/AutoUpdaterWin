@@ -29,10 +29,11 @@ REM ============================================================================
     REM Check if cache is valid (using PowerShell for date math)
     if exist "%CACHE_FILE%" (
         powershell -NoProfile -ExecutionPolicy Bypass -Command "$cache='%CACHE_FILE%'; if (Test-Path $cache) { $age = (New-TimeSpan -Start (Get-Item $cache).LastWriteTime -End (Get-Date)).TotalMinutes; if ($age -lt %CACHE_LIFETIME_MIN%) { exit 0 } }; exit 1" >nul 2>&1
-        if %ERRORLEVEL% equ 0 (
+        if not errorlevel 1 (
             REM Cache is valid, use it
+            REM exit /b without argument passes on the ERRORLEVEL of the call
             call "%CACHE_FILE%" :_auto_update_main
-            exit /b %ERRORLEVEL%
+            exit /b
         )
     )
 
@@ -47,11 +48,19 @@ REM ============================================================================
         powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -Uri '%ENGINE_URL%' -OutFile '%CACHE_FILE%' -UseBasicParsing; exit 0 } catch { exit 1 }" >nul 2>&1
     )
 
-    REM Check if download succeeded
+    REM Check if download succeeded (both curl and PowerShell failed => errorlevel 1)
+    if errorlevel 1 (
+        REM Do not keep a partial/empty engine file
+        del "%CACHE_FILE%" >nul 2>&1
+        echo [AutoUpdate] WARNING: Failed to download update engine
+        echo [AutoUpdate] Script will run without auto-update capability
+        exit /b 0
+    )
+
     if exist "%CACHE_FILE%" (
         echo [AutoUpdate] Engine loaded successfully
         call "%CACHE_FILE%" :_auto_update_main
-        exit /b %ERRORLEVEL%
+        exit /b
     ) else (
         echo [AutoUpdate] WARNING: Failed to download update engine
         echo [AutoUpdate] Script will run without auto-update capability
