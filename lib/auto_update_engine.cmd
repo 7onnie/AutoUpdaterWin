@@ -99,7 +99,7 @@ REM ============================================================================
     )
 
     REM Read release info into variables
-    for /f "tokens=1,* delims==" %%a in (%RELEASE_INFO%) do (
+    for /f "usebackq tokens=1,* delims==" %%a in ("%RELEASE_INFO%") do (
         if "%%a"=="VERSION" set LATEST_VERSION=%%b
         if "%%a"=="TAG" set LATEST_TAG=%%b
         if "%%a"=="URL" set ASSET_URL=%%b
