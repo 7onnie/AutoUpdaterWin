@@ -135,7 +135,7 @@ REM ============================================================================
     if exist "%HELPERS_FILE%" (
         REM Test: 1.0.0 < 1.0.1 should return -1 (exit code 255)
         powershell -NoProfile -ExecutionPolicy Bypass -Command ". '%HELPERS_FILE%'; $result = Compare-Versions -Version1 '1.0.0' -Version2 '1.0.1'; exit $result" >nul 2>&1
-        if %ERRORLEVEL% equ 255 (
+        if errorlevel 255 (
             echo   [PASS] Version comparison works correctly
             set /a PASSED+=1
         ) else (
@@ -183,7 +183,7 @@ REM ============================================================================
     REM Check if examples have CRLF (Windows line endings)
     if exist "..\examples\example_bootstrap_minimal.cmd" (
         powershell -NoProfile -ExecutionPolicy Bypass -Command "$content = [System.IO.File]::ReadAllText('..\examples\example_bootstrap_minimal.cmd'); if ($content -match \"`r`n\") { exit 0 } else { exit 1 }" >nul 2>&1
-        if %ERRORLEVEL% equ 0 (
+        if not errorlevel 1 (
             set HAS_CRLF=1
         )
     )
