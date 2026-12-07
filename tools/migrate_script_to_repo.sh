@@ -21,6 +21,8 @@ set -e  # Exit on error
 
 SCRIPT_VERSION="1.0.0"
 GITHUB_USER="7onnie"  # Default GitHub User
+# Branch des neuen Repos (Issue #5): Default main, per Umgebung oder --branch aenderbar.
+MIGRATION_BRANCH="${MIGRATION_BRANCH:-main}"
 DEFAULT_LOCAL_PATH="$HOME/GitHubRepos"
 AUTOUPDATER_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATE_DIR="$AUTOUPDATER_ROOT/templates"
@@ -36,20 +38,22 @@ NC='\033[0m' # No Color
 # UTILITY FUNCTIONS
 # ==========================================
 
+# Alle Statusmeldungen gehen nach stderr; stdout ist fuer Datenwerte reserviert
+# (z. B. die Version in `version=$(extract_version_windows ...)`). Issue #6.
 log_info() {
-    echo -e "${BLUE}ℹ️  $*${NC}"
+    echo -e "${BLUE}ℹ️  $*${NC}" >&2
 }
 
 log_success() {
-    echo -e "${GREEN}✅ $*${NC}"
+    echo -e "${GREEN}✅ $*${NC}" >&2
 }
 
 log_warn() {
-    echo -e "${YELLOW}⚠️  $*${NC}"
+    echo -e "${YELLOW}⚠️  $*${NC}" >&2
 }
 
 log_error() {
-    echo -e "${RED}❌ $*${NC}"
+    echo -e "${RED}❌ $*${NC}" >&2
 }
 
 show_help() {
@@ -70,7 +74,9 @@ OPTIONS:
     --installer-mode        Create installer script for Share (default)
     --no-installer-mode     Disable installer mode
     --share-token TOKEN     GitHub token for installer (required in installer mode)
-    --help                  Show this help
+    --branch NAME           Branch of the new repository (default: main,
+                            or \$MIGRATION_BRANCH)
+    --help                 Show this help
 
 EXAMPLE:
     # CLI mode
@@ -156,10 +162,18 @@ extract_version_windows() {
 
     # Extract version from: SET SCRIPT_VERSION=1.0.0
     # Note: Windows style has no quotes around value
-    local version=$(grep -Ei '^SET SCRIPT_VERSION=' "$script_path" | head -1 | sed -E 's/^SET SCRIPT_VERSION=["'"'"']?([^"'"'"'\r\n]+)["'"'"']?.*/\1/' | tr -d '\r')
+    local version
+    version=$(grep -Ei '^SET SCRIPT_VERSION=' "$script_path" | head -1 | sed -E 's/^SET SCRIPT_VERSION=["'"'"']?([^"'"'"'\r\n]+)["'"'"']?.*/\1/' | tr -d '\r ' ) || true
 
     if [[ -z "$version" ]]; then
         log_error "Could not extract SCRIPT_VERSION from script"
+        exit 1
+    fi
+
+    # Issue #6: nur ein echter Versionsstring (N.N.N, wie in den Repo-Releases
+    # v1.0.0 / v1.2.0) darf als Version gelten.
+    if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        log_error "SCRIPT_VERSION is not a valid version (expected N.N.N): '$version'"
         exit 1
     fi
 
@@ -199,8 +213,9 @@ create_repository() {
     mkdir -p "$local_path"
     cd "$local_path"
 
-    # Initialize git
+    # Initialize git und Branch ausdruecklich festlegen (Issue #5)
     git init
+    git symbolic-ref HEAD "refs/heads/$MIGRATION_BRANCH"
 
     # Create .gitattributes for Windows line endings
     cat > .gitattributes <<EOF
@@ -311,12 +326,6 @@ copy_and_configure_script() {
     fi
 
     log_success "Script copied: $script_name"
-
-    # Extract version
-    local version=$(extract_version_windows "$target_script")
-    log_info "Detected version: $version"
-
-    echo "$version"
 }
 
 create_github_workflow() {
@@ -327,13 +336,14 @@ create_github_workflow() {
 
     mkdir -p "$target_dir/.github/workflows"
 
-    # Create Windows-specific workflow
-    cat > "$target_dir/.github/workflows/release.yml" <<'EOF'
+    # Create Windows-specific workflow (Branch-Platzhalter wird unten ersetzt, Issue #5)
+    local workflow
+    IFS= read -r -d '' workflow <<'EOF' || true
 name: Auto Release on Version Change
 
 on:
   push:
-    branches: [ main ]
+    branches: [ __MIGRATION_BRANCH__ ]
     paths:
       - '*.cmd'
       - '*.bat'
@@ -402,6 +412,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 EOF
+    printf '%s\n' "${workflow//__MIGRATION_BRANCH__/$MIGRATION_BRANCH}" > "$target_dir/.github/workflows/release.yml"
 
     log_success "GitHub Actions workflow created"
 }
@@ -453,7 +464,7 @@ REM === Auto-Update Bootstrap ===
             call "%CACHE_FILE%"
             if not errorlevel 1 (
                 call :_auto_update_main
-                exit /b %ERRORLEVEL%
+                exit /b
             )
         )
     )
@@ -502,12 +513,19 @@ migrate_script() {
     # Validate script
     validate_windows_script "$script_path"
 
+    # Version ermitteln und pruefen, BEVOR irgendein Repo angelegt wird.
+    # Deklaration und Zuweisung getrennt, sonst maskiert `local` den Exitcode.
+    local version
+    version=$(extract_version_windows "$script_path") || exit 1
+    log_info "Detected version: $version"
+    log_info "Branch: $MIGRATION_BRANCH"
+
     # Create repository
     local repo_path="$local_path/$repo_name"
     create_repository "$repo_name" "$visibility" "$repo_path"
 
     # Copy script
-    local version=$(copy_and_configure_script "$script_path" "$repo_path" "$repo_name")
+    copy_and_configure_script "$script_path" "$repo_path" "$repo_name" || exit 1
 
     # Create GitHub workflow
     local script_name=$(basename "$script_path")
@@ -526,14 +544,21 @@ migrate_script() {
     cd "$repo_path"
     git add .
     git commit -m "Add script and workflow v$version"
-    git push origin main
+    if ! git rev-parse --verify --quiet "refs/heads/$MIGRATION_BRANCH" >/dev/null; then
+        log_error "Branch '$MIGRATION_BRANCH' does not exist in $repo_path"
+        exit 1
+    fi
+    git push origin "$MIGRATION_BRANCH" || { log_error "git push origin $MIGRATION_BRANCH failed"; exit 1; }
 
     # Create initial release
     log_info "Creating initial release v$version..."
-    gh release create "v$version" "$script_name" \
+    if ! gh release create "v$version" "$script_name" \
         --title "Release v$version" \
         --notes "Initial release of $repo_name" \
-        --latest || log_warn "Release creation failed (may need to be done manually)"
+        --latest; then
+        log_error "Release creation failed for v$version"
+        exit 1
+    fi
 
     log_success "Migration completed successfully!"
     log_success "Repository: https://github.com/$GITHUB_USER/$repo_name"
@@ -652,6 +677,14 @@ main() {
                 share_token="$2"
                 shift 2
                 ;;
+            --branch)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_error "--branch requires a name"
+                    exit 1
+                fi
+                MIGRATION_BRANCH="$2"
+                shift 2
+                ;;
             --help)
                 show_help
                 exit 0
@@ -663,6 +696,12 @@ main() {
                 ;;
         esac
     done
+
+    # Branchname pruefen (Issue #5): ungueltig => Abbruch mit Exitcode 1
+    if ! git check-ref-format --branch "$MIGRATION_BRANCH" >/dev/null 2>&1; then
+        log_error "Invalid branch name: '$MIGRATION_BRANCH'"
+        exit 1
+    fi
 
     # Check prerequisites
     check_prerequisites
